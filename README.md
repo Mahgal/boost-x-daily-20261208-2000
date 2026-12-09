@@ -51,3 +51,14 @@ printing nothing on success. Two runs write identical bytes.
 - No bought, botted or self-made engagement: no reposts, quotes or
   likes from the entrant's own or coordinated accounts on the entry's
   own posts, ever.
+
+## Address audit in main.ts
+
+Before copying anything, the program audits every listed address: it
+must be a bare https post route with no credentials, custom port, query
+or fragment; all named posts must belong to one account; duplicates are
+rejected both by status id and after canonicalising the host to x.com.
+A run then prints one deterministic summary line (post count, account,
+first and last status ids, advisory count, source size and a short
+digest of the canonical addresses). The copied POSTS.json itself is
+still byte-for-byte the source file.

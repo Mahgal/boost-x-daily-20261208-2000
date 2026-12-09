@@ -37,6 +37,116 @@ function fail(message: string): never {
   process.exit(1);
 }
 
+interface PostAudit {
+  readonly slot: number;
+  readonly account: string;
+  readonly snowflake: string;
+  readonly canonicalAddress: string;
+  readonly advisories: readonly string[];
+}
+
+interface AuditReport {
+  readonly entries: readonly PostAudit[];
+  readonly accountLabel: string;
+  readonly advisoryCount: number;
+}
+
+function auditOneAddress(candidate: unknown, slot: number): PostAudit {
+  const where = `posts[${slot}]`;
+  if (typeof candidate !== "string" || candidate.trim() !== candidate) {
+    fail(`${where} must be one trimmed address written as text`);
+  }
+  let parsedAddress: URL;
+  try {
+    parsedAddress = new URL(candidate);
+  } catch {
+    fail(`${where} is not a parseable web address: ${candidate}`);
+  }
+  if (parsedAddress.protocol !== "https:") {
+    fail(`${where} must use https, not ${parsedAddress.protocol}`);
+  }
+  if (parsedAddress.username !== "" || parsedAddress.password !== "") {
+    fail(`${where} must not carry credentials inside the address`);
+  }
+  if (parsedAddress.port !== "") {
+    fail(`${where} must not name a custom port (${parsedAddress.port})`);
+  }
+  if (parsedAddress.search !== "" || parsedAddress.hash !== "") {
+    fail(`${where} must be the bare post address, without query or fragment`);
+  }
+  const hostNotes: string[] = [];
+  if (parsedAddress.hostname !== "x.com") {
+    hostNotes.push(`host ${parsedAddress.hostname} canonicalises to x.com`);
+  }
+  const segments = parsedAddress.pathname.split("/").filter(Boolean);
+  const viaWebRoute = segments[0] === "i" && segments[1] === "web";
+  const account = viaWebRoute ? "(web route)" : (segments[0] ?? "");
+  const snowflake = viaWebRoute ? (segments[3] ?? "") : (segments[2] ?? "");
+  const routeWord = viaWebRoute ? segments[2] : segments[1];
+  if (routeWord !== "status" || segments.length !== (viaWebRoute ? 4 : 3)) {
+    fail(`${where} path ${parsedAddress.pathname} is not a post route`);
+  }
+  if (!viaWebRoute && !/^[A-Za-z0-9_]{1,15}$/.test(account)) {
+    fail(`${where} account segment "${account}" is not a valid handle`);
+  }
+  if (!/^[0-9]{5,25}$/.test(snowflake)) {
+    fail(`${where} status segment "${snowflake}" is not a plausible post id`);
+  }
+  const canonicalAddress = viaWebRoute
+    ? `https://x.com/i/web/status/${snowflake}`
+    : `https://x.com/${account}/status/${snowflake}`;
+  return { slot, account, snowflake, canonicalAddress, advisories: hostNotes };
+}
+
+function auditWholeList(candidates: readonly unknown[]): AuditReport {
+  const entries = candidates.map((item, slot) => auditOneAddress(item, slot));
+  const namedAccounts = new Set(
+    entries.map((entry) => entry.account.toLowerCase()).filter((name) => name !== "(web route)"),
+  );
+  if (namedAccounts.size > 1) {
+    fail(`posts must all come from one X account, found: ${[...namedAccounts].join(", ")}`);
+  }
+  const canonicalSeen = new Map<string, number>();
+  for (const entry of entries) {
+    const earlierSlot = canonicalSeen.get(entry.canonicalAddress);
+    if (earlierSlot !== undefined) {
+      fail(`posts[${entry.slot}] duplicates posts[${earlierSlot}] after canonicalisation`);
+    }
+    canonicalSeen.set(entry.canonicalAddress, entry.slot);
+  }
+  let advisoryCount = entries.reduce((total, entry) => total + entry.advisories.length, 0);
+  for (let slot = 1; slot < entries.length; slot += 1) {
+    if (BigInt(entries[slot].snowflake) < BigInt(entries[slot - 1].snowflake)) {
+      advisoryCount += 1;
+    }
+  }
+  const accountLabel = namedAccounts.size === 1 ? [...namedAccounts][0] : "(web route)";
+  return { entries, accountLabel, advisoryCount };
+}
+
+function auditDigest(report: AuditReport): string {
+  let rolling = 0x811c9dc5;
+  const material = report.entries.map((entry) => entry.canonicalAddress).join("\n");
+  for (let cursor = 0; cursor < material.length; cursor += 1) {
+    rolling ^= material.charCodeAt(cursor);
+    rolling = Math.imul(rolling, 0x01000193) >>> 0;
+  }
+  return rolling.toString(16).padStart(8, "0");
+}
+
+function describeAudit(report: AuditReport, sourceBytes: number): string {
+  const firstId = report.entries[0]?.snowflake ?? "none";
+  const lastId = report.entries[report.entries.length - 1]?.snowflake ?? "none";
+  const parts = [
+    `audited ${report.entries.length} post address(es) for @${report.accountLabel}`,
+    `status ids ${firstId}..${lastId}`,
+    `advisories ${report.advisoryCount}`,
+    `source ${sourceBytes} bytes copied unchanged`,
+    `audit digest ${auditDigest(report)}`,
+  ];
+  return parts.join("; ");
+}
+
 function statusIdOf(value: unknown, index: number): string {
   if (typeof value !== "string") {
     fail(`posts[${index}] is not a string`);
@@ -113,5 +223,12 @@ posts.forEach((value, index) => {
   seenIds.add(statusId);
 });
 
+const auditReport = auditWholeList(posts);
+for (const auditedEntry of auditReport.entries) {
+  for (const advisory of auditedEntry.advisories) {
+    console.error(`posts[${auditedEntry.slot}] advisory: ${advisory}`);
+  }
+}
 mkdirSync(outputDir, { recursive: true });
 writeFileSync(join(outputDir, "POSTS.json"), raw);
+console.log(describeAudit(auditReport, raw.length));

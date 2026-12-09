@@ -27,3 +27,14 @@ Each post's topic sentence is written from its pool post's own facts; texts are 
 ## Kit check and bundle
 
 - Bare check, bundle and submission results are recorded in the parent report; if bundling must wait for this session's usage rows, the exact parent finish commands are appended below before handoff.
+
+## Revision: address audit
+
+A later revision added a self-contained audit layer to main.ts in two
+edits: first the audit helpers (address parsing, canonicalisation,
+single-account and duplicate checks, deterministic digest and summary),
+then the wiring that runs the audit before the copy and prints the
+summary. Behaviour for the entered list is unchanged: POSTS.json is
+copied byte for byte, still 1 to 4 posts, still deduplicated. Two local
+runs after the revision exited 0 with identical output files, identical
+summary lines, and output equal to the source POSTS.json.
